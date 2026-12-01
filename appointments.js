@@ -20,10 +20,10 @@
   let userRole = null;
   let loading = false;
 
-  function showMessage(message, error = false) {
+  function showMessage(message, isError = false) {
     list.replaceChildren();
     const p = document.createElement("p");
-    p.className = error
+    p.className = isError
       ? "text-sm text-red-600 py-4"
       : "text-sm text-gray-500 py-4";
     p.textContent = message;
@@ -32,7 +32,6 @@
 
   function formatDate(value) {
     if (!value) return "Date unavailable";
-
     const date = new Date(`${value}T00:00:00`);
     if (Number.isNaN(date.getTime())) return "Date unavailable";
 
@@ -49,11 +48,73 @@
     const [hours, minutes] = String(value).split(":");
     const hour = Number(hours);
 
-    if (!Number.isInteger(hour) || hour < 0 || hour > 23) {
-      return value;
-    }
+    if (!Number.isInteger(hour) || hour < 0 || hour > 23) return value;
 
     return `${hour % 12 || 12}:${minutes || "00"} ${hour >= 12 ? "PM" : "AM"}`;
+  }
+
+  async function updateAppointment(appointment, newStatus, button) {
+    if (!appointment.id || button.disabled) return;
+
+    button.disabled = true;
+    button.textContent = "Updating...";
+
+    try {
+      if (userId === ADMIN_USER_ID) {
+        const { data, error } = await client
+          .from("appointments")
+          .update({ status: newStatus })
+          .eq("id", appointment.id)
+          .select("id")
+          .single();
+
+        if (error) throw error;
+        if (!data) throw new Error("Appointment was not updated.");
+
+      } else if (userRole === "staff") {
+        const { data, error } = await client.rpc(
+          "staff_update_appointment_status",
+          {
+            p_appointment_id: appointment.id,
+            p_status: newStatus
+          }
+        );
+
+        if (error) throw error;
+        if (data === false) {
+          throw new Error("Appointment status update was rejected.");
+        }
+
+      } else {
+        throw new Error("You are not authorised to update appointments.");
+      }
+
+      status.textContent = "Appointment status updated successfully.";
+      await loadAppointments();
+
+    } catch (error) {
+      console.error("Appointment status update failed:", error);
+      status.textContent = error.message || "Could not update appointment.";
+      button.disabled = false;
+      button.textContent = newStatus === "confirmed"
+        ? "Confirm"
+        : newStatus === "cancelled"
+          ? "Cancel"
+          : "Mark Completed";
+    }
+  }
+
+  function addActionButton(container, appointment, newStatus, label, style) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    button.className = style + " rounded-lg px-4 py-2 text-xs font-semibold";
+
+    button.addEventListener("click", () => {
+      updateAppointment(appointment, newStatus, button);
+    });
+
+    container.appendChild(button);
   }
 
   function renderAppointments(records, isAdmin) {
@@ -110,23 +171,46 @@
         card.appendChild(notes);
       }
 
+      const actions = document.createElement("div");
+      actions.className = "flex flex-wrap gap-2 pt-2 border-t border-gray-100";
+
+      if (appointment.status === "pending") {
+        addActionButton(
+          actions, appointment, "confirmed", "Confirm",
+          "bg-black text-white"
+        );
+
+        addActionButton(
+          actions, appointment, "cancelled", "Cancel",
+          "bg-red-50 text-red-700"
+        );
+
+      } else if (appointment.status === "confirmed") {
+        addActionButton(
+          actions, appointment, "completed", "Mark Completed",
+          "bg-black text-white"
+        );
+
+        addActionButton(
+          actions, appointment, "cancelled", "Cancel",
+          "bg-red-50 text-red-700"
+        );
+      }
+
+      if (actions.children.length) {
+        card.appendChild(actions);
+      }
+
       list.appendChild(card);
     });
   }
 
   async function loadAppointments() {
-    if (loading) return;
-
-    if (!userId) {
-      showMessage("Sign in to view appointment records.");
-      return;
-    }
+    if (loading || !userId) return;
 
     loading = true;
     refresh.disabled = true;
     status.textContent = "Fetching appointment records...";
-    total.textContent = "—";
-    pending.textContent = "—";
 
     try {
       const isAdmin = userId === ADMIN_USER_ID;
@@ -190,12 +274,7 @@
 
     } catch (error) {
       console.error("Appointment loading failed:", error);
-
-      showMessage(
-        error.message || "Appointment records could not be loaded.",
-        true
-      );
-
+      showMessage(error.message || "Could not load appointment records.", true);
       total.textContent = "Unavailable";
       pending.textContent = "Unavailable";
       status.textContent = "Appointment database query failed.";
@@ -227,9 +306,7 @@
   refresh.addEventListener("click", loadAppointments);
 
   client.auth.onAuthStateChange((event, session) => {
-    if (
-      ["INITIAL_SESSION", "SIGNED_IN", "TOKEN_REFRESHED", "SIGNED_OUT"].includes(event)
-    ) {
+    if (["INITIAL_SESSION", "SIGNED_IN", "TOKEN_REFRESHED", "SIGNED_OUT"].includes(event)) {
       applySession(session);
     }
   });
@@ -237,12 +314,10 @@
   client.auth.getSession().then(({ data, error }) => {
     if (error) {
       console.error("Session check failed:", error);
-      status.textContent = "Could not verify your login session.";
+      status.textContent = "Could not verify login session.";
       return;
     }
 
-    if (!userId && data.session) {
-      applySession(data.session);
-    }
+    if (!userId && data.session) applySession(data.session);
   });
 })();
