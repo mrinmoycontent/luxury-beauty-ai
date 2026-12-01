@@ -25,7 +25,8 @@
   const pad = n => String(n).padStart(2, "0");
 
   const now = new Date();
-  const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const today =
+    `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 
   dateInput.min = today;
 
@@ -33,13 +34,14 @@
   let chatHistory = [];
   let chatBusy = false;
 
-  // ------------------------------
+  // ---------------------------------
   // APPOINTMENT AVAILABILITY
-  // ------------------------------
+  // ---------------------------------
 
   function formatTime(value) {
     const [hour, minute] = value.split(":").map(Number);
     const suffix = hour >= 12 ? "PM" : "AM";
+
     return `${hour % 12 || 12}:${pad(minute)} ${suffix}`;
   }
 
@@ -121,9 +123,9 @@
 
   dateInput.addEventListener("change", loadSlots);
 
-  // ------------------------------
+  // ---------------------------------
   // APPOINTMENT SUBMISSION
-  // ------------------------------
+  // ---------------------------------
 
   function bookingMessage(message, type) {
     bookingStatus.textContent = message;
@@ -179,12 +181,16 @@
       const result = await response.json();
 
       if (!response.ok || !result.success) {
-        if (response.status === 409) await loadSlots();
+        if (response.status === 409) {
+          await loadSlots();
+        }
 
         throw new Error(
           result.message || "Unable to submit appointment."
         );
       }
+
+      const bookingReference = result.booking_reference;
 
       form.reset();
       dateInput.min = today;
@@ -193,10 +199,17 @@
       slotGrid.textContent = "Choose a date to view slots.";
       slotStatus.textContent = "";
 
-      bookingMessage(
-        "Your appointment request has been received. The clinic must confirm it.",
-        "success"
-      );
+      if (bookingReference) {
+        bookingMessage(
+          `Your appointment request has been received. Your private Booking Reference is: ${bookingReference}. Save this reference and share it with our AI Concierge to check your appointment status.`,
+          "success"
+        );
+      } else {
+        bookingMessage(
+          "Your appointment request has been received. Please contact the clinic for your booking reference.",
+          "success"
+        );
+      }
 
     } catch (error) {
       bookingMessage(error.message, "error");
@@ -207,9 +220,9 @@
     }
   });
 
-  // ------------------------------
+  // ---------------------------------
   // AI CONCIERGE
-  // ------------------------------
+  // ---------------------------------
 
   function addMessage(message, sender) {
     const bubble = document.createElement("div");
@@ -268,19 +281,18 @@
       });
 
       addMessage(result.reply, "assistant");
-
       chatStatus.textContent = "";
 
     } catch (error) {
       chatHistory.pop();
 
       addMessage(
-        error.message || "Unable to connect to the AI service. Please try again.",
+        error.message ||
+          "Unable to connect to the AI service. Please try again.",
         "assistant"
       );
 
       chatStatus.textContent = "Message could not be sent.";
-
       console.error("AI Concierge error:", error);
 
     } finally {
