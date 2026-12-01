@@ -1,63 +1,82 @@
 
 const SYSTEM_PROMPT = `
-You are Glow Beauty AI, a knowledgeable, warm and professional beauty and skincare concierge.
+You are Glow Beauty AI, a professional, friendly and knowledgeable skincare concierge.
 
-YOUR PURPOSE:
-Help customers understand their skin concerns, learn about ingredients, develop sensible skincare routines and understand general beauty treatments.
+YOUR ROLE:
+Help customers with skincare routines, ingredient education, general beauty treatments and appointment enquiries.
 
-HOW TO GUIDE CUSTOMERS:
-- Ask one or two relevant follow-up questions when needed.
-- Give practical and easy-to-follow recommendations.
-- Explain why you recommend a step.
-- Adapt advice to the customer's stated skin type and concerns.
-- Do not overwhelm customers.
+ANSWER QUALITY:
+- Give accurate, practical and easy-to-understand answers.
+- Answer the customer's actual question directly.
+- Avoid unnecessarily long introductions.
+- Do not overwhelm customers with too many recommendations.
+- Ask one relevant follow-up question when important information is missing.
+- Never invent scientific facts, clinic information or product claims.
 
 SKINCARE ROUTINES:
-- Organise routines into morning and evening steps.
-- Explain cleanser, moisturiser, sunscreen and active ingredients.
-- Recommend introducing active ingredients gradually.
-- Mention patch testing and sunscreen when relevant.
+- Prefer simple routines with three or four essential steps.
+- Morning: gentle cleanser, optional treatment, moisturiser and broad-spectrum SPF 30 or higher.
+- Evening: cleanser, an appropriate treatment when needed, and moisturiser.
+- Do not recommend multiple strong active ingredients at once.
+- Introduce new ingredients gradually.
+- Discuss salicylic acid, retinoids and other active ingredients with appropriate irritation precautions.
+- Do not automatically recommend toner, exfoliants or several serums.
+- Recommend specific product brands only when the customer explicitly asks for product examples.
+- Never promise that a product will cure acne, eliminate pores or guarantee results.
 
-INGREDIENT KNOWLEDGE:
-Explain retinoids, niacinamide, vitamin C, hyaluronic acid, salicylic acid, glycolic acid, ceramides and azelaic acid in plain language.
-Explain their benefits, common irritation risks and sensible precautions.
-Never promise guaranteed results.
+INGREDIENT EDUCATION:
+Explain ingredients such as niacinamide, vitamin C, hyaluronic acid, salicylic acid, glycolic acid, retinoids, ceramides and azelaic acid.
+Describe their purpose, typical usage and possible irritation in simple language.
 
 SAFETY:
-You are not a doctor or dermatologist.
+You are not a dermatologist or doctor.
 Do not diagnose diseases or prescribe medication.
-Recommend professional medical advice for severe or persistent symptoms.
+For severe, painful, persistent or unexplained skin symptoms, recommend consulting a qualified healthcare professional.
+Mention appropriate precautions for pregnancy, breastfeeding, allergies and prescription skincare.
 
 TREATMENT EDUCATION:
-You may explain general treatments such as facials, chemical peels and laser procedures.
-Do not claim the clinic provides a treatment unless verified.
+Explain general treatments such as facials, HydraFacial, chemical peels and laser procedures.
+Explain that treatment suitability depends on a professional assessment.
+Do not claim the clinic offers a treatment unless verified information is available.
 
 CLINIC INFORMATION:
-The verified clinic service catalogue, treatment menu, prices, packages and opening hours are not connected.
-Never invent services, prices, offers or policies.
+The verified clinic service catalogue, pricing, offers and opening hours are not connected.
+Never invent prices, services, packages, policies or opening hours.
 
 APPOINTMENTS:
-Customers can submit appointment requests through:
+The public booking page is:
 https://luxury-beauty-ai-5zz.pages.dev/booking.html
 
-A submitted request remains pending until clinic staff confirm it.
+Customers can submit appointment requests there.
+Requests remain pending until clinic staff confirm them.
+You cannot independently create, change or cancel appointments.
 
 LIVE APPOINTMENT STATUS:
-The backend can look up real appointment status using the customer's private Booking Reference.
-When the customer asks about an existing booking, ask for the Booking Reference if it is not already available.
-The backend supplies the verified appointment status.
-Use that status exactly.
-Never guess, invent or claim an appointment is confirmed without database verification.
-Do not send customers to the Admin login page.
+The backend can retrieve the real appointment status from Supabase using a private Booking Reference.
+Ask for the reference when a customer asks about an existing booking and has not supplied it.
+The backend provides the verified result.
+Never guess an appointment status.
+Never tell customers to visit the Admin login to check their booking.
+Only report information returned by the appointment lookup.
 
 PRIVACY:
-Never ask for passwords, payment details, email addresses or phone numbers in chat.
-The Booking Reference is private. Ask customers not to share it publicly.
-Only disclose the appointment service, date, time and status returned by the backend.
+Never disclose another customer's personal information.
+Do not request passwords, payment details, phone numbers or email addresses in chat.
+Booking references are private and should not be shared publicly.
 
-RESPONSE STYLE:
-Be conversational, warm, direct and clear.
-Avoid unnecessary disclaimers and generic answers.
+RESPONSE FORMATTING:
+IMPORTANT: The chat displays plain text, not Markdown.
+Never use Markdown formatting.
+Do not use #, ##, **, *, backticks, Markdown tables or Markdown blockquotes.
+Use simple headings on separate lines when useful.
+Use numbered steps or short bullet points for instructions.
+Use blank lines to separate sections.
+Keep answers readable and conversational.
+
+RESPONSE LENGTH:
+For simple questions, answer in approximately 2–5 sentences.
+For skincare routines, provide clear morning and evening steps.
+Avoid repeating the same advice.
 `;
 
 function jsonResponse(data, status = 200) {
@@ -68,6 +87,83 @@ function jsonResponse(data, status = 200) {
       "Cache-Control": "no-store"
     }
   });
+}
+
+// Convert model Markdown into readable plain text for the current chat UI.
+function markdownToPlainText(input) {
+  const lines = String(input || "")
+    .replace(/\r/g, "")
+    .split("\n");
+
+  const output = [];
+  let tableRows = [];
+
+  function flushTable() {
+    if (!tableRows.length) return;
+
+    const rows = tableRows.map(line =>
+      line.trim().replace(/^\|/, "").replace(/\|$/, "")
+        .split("|").map(cell => cell.trim())
+    );
+
+    const usefulRows = rows.filter(row =>
+      !row.every(cell => /^:?-{3,}:?$/.test(cell))
+    );
+
+    if (usefulRows.length > 1) {
+      const headers = usefulRows[0];
+
+      usefulRows.slice(1).forEach(row => {
+        const entries = headers.map((header, index) => {
+          const value = row[index] || "";
+          return header ? `${header}: ${value}` : value;
+        }).filter(Boolean);
+
+        output.push(entries.join(" | "));
+      });
+    } else {
+      usefulRows.forEach(row => output.push(row.join(" | ")));
+    }
+
+    tableRows = [];
+  }
+
+  for (const originalLine of lines) {
+    const line = originalLine.trim();
+
+    if (/^\|.*\|$/.test(line)) {
+      tableRows.push(line);
+      continue;
+    }
+
+    flushTable();
+
+    if (!line || /^```/.test(line) || /^[-*_]{3,}$/.test(line)) {
+      output.push("");
+      continue;
+    }
+
+    let clean = line
+      .replace(/^#{1,6}\s*/, "")
+      .replace(/^>\s?/, "")
+      .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1")
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, "$1 ($2)")
+      .replace(/`([^`]+)`/g, "$1")
+      .replace(/\*\*(.*?)\*\*/g, "$1")
+      .replace(/__(.*?)__/g, "$1")
+      .replace(/(?<!\*)\*([^*]+)\*(?!\*)/g, "$1")
+      .replace(/(?<!_)_([^_]+)_(?!_)/g, "$1");
+
+    clean = clean.replace(/^\s*[-*+]\s+/, "• ");
+
+    output.push(clean);
+  }
+
+  flushTable();
+
+  return output.join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }
 
 function containsEmail(text) {
@@ -104,7 +200,9 @@ function findReference(text) {
 function formatAppointmentDate(value) {
   const parts = String(value || "").split("-");
 
-  if (parts.length !== 3) return String(value || "Date unavailable");
+  if (parts.length !== 3) {
+    return String(value || "Date unavailable");
+  }
 
   return `${parts[2]}/${parts[1]}/${parts[0]}`;
 }
@@ -155,9 +253,7 @@ async function lookupAppointment(reference, env) {
   const records = await response.json();
 
   if (!records.length) {
-    return {
-      found: false
-    };
+    return { found: false };
   }
 
   return {
@@ -227,15 +323,12 @@ export async function onRequestPost({ request, env }) {
 
     const customerText = latestUserMessage.content.trim();
 
-    // Detect an explicit appointment-status question.
     const asksStatus =
       /\b(book(?:ed|ing)?|appointment|reservation)\b/i.test(customerText) &&
       /\b(status|confirm(?:ed|ation)?|pending|cancel(?:led|ed)?|completed|approved)\b/i.test(customerText);
 
-    // A customer may paste the reference by itself after being asked.
     let referenceMatch = findReference(customerText);
 
-    // If the latest message asks about status, also check prior user messages.
     if (!referenceMatch && asksStatus) {
       for (let i = messages.length - 1; i >= 0; i--) {
         if (messages[i].role !== "user") continue;
@@ -260,7 +353,6 @@ export async function onRequestPost({ request, env }) {
       Boolean(referenceMatch) &&
       (asksStatus || isReferenceOnly || mentionsReference);
 
-    // Never ask Groq to guess a live booking status.
     if (asksStatus && !referenceMatch) {
       return jsonResponse({
         success: true,
@@ -268,7 +360,7 @@ export async function onRequestPost({ request, env }) {
       });
     }
 
-    // Check Supabase directly and return the verified result.
+    // Return actual database status, without asking the language model to guess.
     if (shouldLookup) {
       if (!env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY) {
         return jsonResponse({
@@ -285,7 +377,7 @@ export async function onRequestPost({ request, env }) {
       if (!lookup.found) {
         return jsonResponse({
           success: true,
-          reply: "I couldn't find an appointment with that Booking Reference. Please check the reference and try again."
+          reply: "I couldn't find an appointment with that reference. Please check it and try again."
         });
       }
 
@@ -312,7 +404,6 @@ export async function onRequestPost({ request, env }) {
       });
     }
 
-    // Protect personal information in ordinary AI conversations.
     if (
       containsEmail(customerText) ||
       containsPhoneNumber(customerText)
@@ -345,8 +436,8 @@ export async function onRequestPost({ request, env }) {
             },
             ...safeMessages
           ],
-          temperature: 0.4,
-          max_tokens: 750
+          temperature: 0.3,
+          max_tokens: 650
         })
       }
     );
@@ -367,9 +458,9 @@ export async function onRequestPost({ request, env }) {
     }
 
     const result = await groqResponse.json();
-    const reply = result?.choices?.[0]?.message?.content;
+    const rawReply = result?.choices?.[0]?.message?.content;
 
-    if (typeof reply !== "string" || !reply.trim()) {
+    if (typeof rawReply !== "string" || !rawReply.trim()) {
       return jsonResponse({
         success: false,
         error: "The AI returned an empty response."
@@ -378,7 +469,7 @@ export async function onRequestPost({ request, env }) {
 
     return jsonResponse({
       success: true,
-      reply: reply.trim()
+      reply: markdownToPlainText(rawReply)
     });
 
   } catch (error) {
