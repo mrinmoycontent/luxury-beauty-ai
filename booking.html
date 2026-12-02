@@ -38,7 +38,6 @@
       box-shadow: 0 12px 35px rgba(0,0,0,.035);
     }
 
-    /* Consistent rounded form fields */
     .field,
     input.field,
     textarea.field,
@@ -75,7 +74,6 @@
       opacity: 1;
     }
 
-    /* Appointment slots */
     .slot {
       border: 1px solid #dedbd4;
       border-radius: 11px;
@@ -111,7 +109,6 @@
       border-color: #eee;
     }
 
-    /* AI Concierge */
     .chat-scroll {
       height: 330px;
       overflow-y: auto;
@@ -175,6 +172,21 @@
       cursor: not-allowed;
     }
 
+    .chat-star {
+      font-size: 34px;
+      color: #d1d5db;
+      transition: color .15s ease, transform .15s ease;
+      cursor: pointer;
+    }
+
+    .chat-star:hover {
+      transform: scale(1.12);
+    }
+
+    .chat-star.selected {
+      color: #d6a73a;
+    }
+
     @media(max-width: 640px) {
       .chat-scroll {
         height: 300px;
@@ -189,7 +201,6 @@
 
   <!-- Header -->
   <header class="text-center mb-9">
-
     <div class="inline-flex items-center gap-2 mb-3">
       <span class="text-[#b18a36] text-xl">✦</span>
       <p class="text-xs uppercase tracking-[.35em] text-gray-500">
@@ -205,7 +216,6 @@
     <p class="text-sm text-gray-500 mt-3">
       Discover skincare guidance and request your preferred appointment.
     </p>
-
   </header>
 
   <!-- Main layout -->
@@ -229,7 +239,6 @@
 
       <form id="bookingForm" class="space-y-5">
 
-        <!-- Full name -->
         <div>
           <label for="fullName" class="block text-sm font-semibold mb-2">
             Full name
@@ -247,7 +256,6 @@
           >
         </div>
 
-        <!-- Email and phone -->
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
 
           <div>
@@ -286,7 +294,6 @@
 
         </div>
 
-        <!-- Service -->
         <div>
           <label for="service" class="block text-sm font-semibold mb-2">
             Service or treatment of interest
@@ -307,7 +314,6 @@
           </p>
         </div>
 
-        <!-- Appointment date -->
         <div>
           <label for="appointmentDate" class="block text-sm font-semibold mb-2">
             Choose your preferred date
@@ -322,11 +328,9 @@
           >
         </div>
 
-        <!-- Available slots -->
         <div>
 
           <div class="flex flex-wrap justify-between items-center gap-2 mb-3">
-
             <label class="text-sm font-semibold">
               Available time slots
             </label>
@@ -334,11 +338,9 @@
             <span class="text-xs text-gray-500">
               9:00 AM – 6:00 PM
             </span>
-
           </div>
 
           <div class="flex flex-wrap gap-x-4 gap-y-2 text-xs text-gray-600 mb-4">
-
             <span>
               <span class="inline-block w-3 h-3 rounded-full bg-[#d8b75c] mr-1"></span>
               Available
@@ -353,7 +355,6 @@
               <span class="inline-block w-3 h-3 rounded-full bg-gray-300 mr-1"></span>
               Unavailable
             </span>
-
           </div>
 
           <div
@@ -377,10 +378,8 @@
             class="text-xs text-gray-500 mt-3"
             aria-live="polite"
           ></p>
-
         </div>
 
-        <!-- Notes -->
         <div>
           <label for="notes" class="block text-sm font-semibold mb-2">
             Additional notes (optional)
@@ -396,7 +395,6 @@
           ></textarea>
         </div>
 
-        <!-- Honeypot -->
         <div class="hidden" aria-hidden="true">
           <label for="website">Website</label>
           <input
@@ -408,7 +406,6 @@
           >
         </div>
 
-        <!-- Submit -->
         <button
           id="submitBooking"
           type="submit"
@@ -437,9 +434,7 @@
     <!-- AI Concierge -->
     <aside class="lg:col-span-2 card p-6 sm:p-7">
 
-      <!-- AI heading -->
       <div class="flex items-center gap-4 mb-6">
-
         <div class="w-14 h-14 rounded-full bg-[#f3ead7] flex items-center justify-center shrink-0">
           <span class="text-2xl">✦</span>
         </div>
@@ -453,16 +448,13 @@
             Your skincare guide
           </p>
         </div>
-
       </div>
 
-      <!-- Conversation -->
       <div
         id="chatMessages"
         class="chat-scroll border-y border-gray-100 py-5"
         aria-live="polite"
       >
-
         <div class="bubble ai-bubble">
           Hello! I'm your Glow Beauty AI Concierge.
 
@@ -470,11 +462,10 @@
 
           What would you like help with?
         </div>
-
       </div>
 
       <!-- Chat input -->
-      <div class="flex gap-2 mt-5">
+      <div id="chatInputArea" class="flex gap-2 mt-5">
 
         <input
           id="chatInput"
@@ -501,7 +492,7 @@
       ></p>
 
       <!-- Suggested prompts -->
-      <div class="mt-5">
+      <div id="chatSuggestions" class="mt-5">
 
         <p class="text-xs text-gray-500 mb-3">
           Explore something:
@@ -542,16 +533,88 @@
           </button>
 
         </div>
-
       </div>
+
+      <!-- End chat -->
+      <div class="mt-5">
+        <button
+          id="endChatButton"
+          type="button"
+          class="w-full border border-[#d8c18d] rounded-xl py-3 text-sm font-semibold text-[#57451f] hover:bg-[#f6f0e3]"
+        >
+          End Chat &amp; Rate Your Experience
+        </button>
+      </div>
+
+      <!-- Customer rating -->
+      <section
+        id="chatReviewPanel"
+        class="mt-5 p-5 rounded-xl bg-[#f8f5ed] border border-[#eee3cb]"
+        hidden
+      >
+        <div id="chatRatingContent">
+
+          <h3 class="text-xl text-center">
+            Rate Your Experience
+          </h3>
+
+          <p class="text-sm text-gray-600 text-center mt-2">
+            How was your experience with Glow Beauty AI?
+          </p>
+
+          <div class="flex justify-center gap-3 mt-5">
+
+            <button type="button" data-chat-rating="1" aria-label="1 star" aria-pressed="false" class="chat-star">★</button>
+
+            <button type="button" data-chat-rating="2" aria-label="2 stars" aria-pressed="false" class="chat-star">★</button>
+
+            <button type="button" data-chat-rating="3" aria-label="3 stars" aria-pressed="false" class="chat-star">★</button>
+
+            <button type="button" data-chat-rating="4" aria-label="4 stars" aria-pressed="false" class="chat-star">★</button>
+
+            <button type="button" data-chat-rating="5" aria-label="5 stars" aria-pressed="false" class="chat-star">★</button>
+
+          </div>
+
+          <p
+            id="chatRatingLabel"
+            class="text-xs text-center text-gray-500 mt-2"
+          >
+            Select your rating
+          </p>
+
+          <button
+            id="submitChatReview"
+            type="button"
+            disabled
+            class="primary-button w-full mt-5"
+          >
+            Submit Rating
+          </button>
+
+          <button
+            id="skipChatReview"
+            type="button"
+            class="w-full text-xs text-gray-500 mt-3"
+          >
+            Maybe later
+          </button>
+
+        </div>
+
+        <p
+          id="chatReviewStatus"
+          class="text-sm text-center text-gray-700 mt-3"
+          role="status"
+          aria-live="polite"
+        ></p>
+      </section>
 
       <!-- Disclaimer -->
       <div class="border-t border-gray-100 mt-6 pt-5">
-
         <p class="text-xs text-gray-400 leading-relaxed">
           AI guidance is educational and does not replace a medical diagnosis or professional dermatological advice.
         </p>
-
       </div>
 
     </aside>
@@ -560,7 +623,6 @@
 
   <!-- Footer -->
   <footer class="text-center mt-9">
-
     <p class="text-xs text-gray-500">
       Glow Beauty AI · Beauty guidance, made more personal.
     </p>
@@ -571,7 +633,6 @@
     >
       Administrator login
     </a>
-
   </footer>
 
 </main>
