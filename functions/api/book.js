@@ -359,8 +359,8 @@ export async function onRequestPost({ request, env }) {
     }
 
     // Use the exact appointment ID returned by the RPC.
-    // Do not guess the newest appointment using a customer/date query.
     const bookingReference =
+      bookingResult.booking_id ||
       bookingResult.appointment_id ||
       bookingResult.booking_reference ||
       bookingResult.id ||
