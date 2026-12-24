@@ -1,4 +1,3 @@
-
 (() => {
   "use strict";
 
@@ -65,6 +64,25 @@
   let chatEnded = false;
   let selectedRating = 0;
   let reviewSubmitted = false;
+
+  // Preserve the original welcome message for New Chat.
+  const welcomeMessage = chatMessages.firstElementChild
+    ? chatMessages.firstElementChild.cloneNode(true)
+    : null;
+
+  // ---------------------------------
+  // NEW CHAT BUTTON
+  // ---------------------------------
+
+  const newChatButton = document.createElement("button");
+
+  newChatButton.type = "button";
+  newChatButton.textContent = "Start New Chat";
+  newChatButton.className = endChatButton.className;
+  newChatButton.style.display = "none";
+  newChatButton.style.marginTop = "12px";
+
+  chatReviewPanel.appendChild(newChatButton);
 
   // ---------------------------------
   // APPOINTMENT AVAILABILITY
@@ -381,6 +399,7 @@
     chatStatus.textContent = "";
 
     chatReviewPanel.hidden = false;
+    newChatButton.style.display = "inline-block";
 
     chatReviewPanel.scrollIntoView({
       behavior: "smooth",
@@ -467,6 +486,58 @@
       "Thank you for chatting with Glow Beauty AI!";
   });
 
-  console.log("Glow Beauty AI: Booking, AI Concierge and Chat Reviews initialized.");
+  // ---------------------------------
+  // START NEW CHAT
+  // ---------------------------------
+
+  function startNewChat() {
+    if (chatBusy) return;
+
+    // Reset conversation history.
+    chatHistory = [];
+    chatEnded = false;
+    selectedRating = 0;
+
+    // Restore the original welcome message.
+    chatMessages.innerHTML = "";
+
+    if (welcomeMessage) {
+      chatMessages.appendChild(welcomeMessage.cloneNode(true));
+    }
+
+    // Reset chat input and status.
+    chatInput.value = "";
+    chatStatus.textContent = "";
+
+    // Restore chat controls.
+    chatInputArea.style.display = "";
+    chatSuggestions.style.display = "";
+    endChatButton.style.display = "";
+    sendChat.disabled = false;
+
+    // Reset the review panel.
+    chatReviewPanel.hidden = true;
+    chatRatingContent.style.display = "";
+    chatReviewStatus.textContent = "";
+    chatRatingLabel.textContent = "";
+
+    ratingButtons.forEach(button => {
+      button.classList.remove("selected");
+      button.setAttribute("aria-pressed", "false");
+    });
+
+    submitChatReview.disabled = false;
+
+    // Hide New Chat until the next conversation ends.
+    newChatButton.style.display = "none";
+
+    chatInput.focus();
+  }
+
+  newChatButton.addEventListener("click", startNewChat);
+
+  console.log(
+    "Glow Beauty AI: Booking, AI Concierge, Chat Reviews and New Chat initialized."
+  );
 
 })();
