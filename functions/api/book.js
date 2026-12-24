@@ -3,16 +3,124 @@ const ALLOWED_ORIGINS = new Set([
   "https://luxury-beauty-ai-5zz.pages.dev"
 ]);
 
-function jsonResponse(body, status = 200) {
+const MAX_BODY_SIZE = 16 * 1024;
+const RATE_LIMIT = 10;
+const RATE_WINDOW_SECONDS = 600;
+
+function jsonResponse(body, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
       "Vary": "Origin",
-      "Access-Control-Allow-Origin": "https://luxury-beauty-ai-5zz.pages.dev"
+      "Access-Control-Allow-Origin": "https://luxury-beauty-ai-5zz.pages.dev",
+      ...extraHeaders
     }
   });
+}
+
+async function checkRateLimit(request, env) {
+  if (!env.RATE_LIMIT) {
+    console.error("RATE_LIMIT KV binding is missing.");
+    return { allowed: false, status: 503 };
+  }
+
+  const ip = request.headers.get("CF-Connecting-IP");
+
+  if (!ip) {
+    return { allowed: false, status: 403 };
+  }
+
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(ip)
+  );
+
+  const ipHash = Array.from(new Uint8Array(digest))
+    .map(byte => byte.toString(16).padStart(2, "0"))
+    .join("");
+
+  const now = Date.now();
+  const windowId = Math.floor(
+    now / (RATE_WINDOW_SECONDS * 1000)
+  );
+
+  const key = `book:${ipHash}:${windowId}`;
+  const current = Number(await env.RATE_LIMIT.get(key) || 0);
+
+  if (current >= RATE_LIMIT) {
+    const retryAfter = Math.max(
+      1,
+      RATE_WINDOW_SECONDS -
+      Math.floor((now / 1000) % RATE_WINDOW_SECONDS)
+    );
+
+    return {
+      allowed: false,
+      status: 429,
+      retryAfter
+    };
+  }
+
+  await env.RATE_LIMIT.put(
+    key,
+    String(current + 1),
+    { expirationTtl: RATE_WINDOW_SECONDS + 60 }
+  );
+
+  return { allowed: true };
+}
+
+async function readLimitedJson(request) {
+  const contentLength = Number(
+    request.headers.get("Content-Length") || 0
+  );
+
+  if (contentLength > MAX_BODY_SIZE) {
+    throw new Error("BODY_TOO_LARGE");
+  }
+
+  if (!request.body) {
+    throw new Error("INVALID_BODY");
+  }
+
+  const reader = request.body.getReader();
+  const chunks = [];
+  let totalSize = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+
+      if (done) break;
+
+      totalSize += value.byteLength;
+
+      if (totalSize > MAX_BODY_SIZE) {
+        await reader.cancel();
+        throw new Error("BODY_TOO_LARGE");
+      }
+
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const bytes = new Uint8Array(totalSize);
+  let offset = 0;
+
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  try {
+    return JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    throw new Error("INVALID_BODY");
+  }
 }
 
 export async function onRequestPost({ request, env }) {
@@ -33,14 +141,52 @@ export async function onRequestPost({ request, env }) {
       }, 500);
     }
 
-    if (!(request.headers.get("Content-Type") || "").includes("application/json")) {
+    const contentType = request.headers.get("Content-Type") || "";
+
+    if (!/^application\/json(?:\s*;|$)/i.test(contentType)) {
       return jsonResponse({
         success: false,
         message: "JSON content type is required."
       }, 415);
     }
 
-    const data = await request.json();
+    const rateLimit = await checkRateLimit(request, env);
+
+    if (!rateLimit.allowed) {
+      return jsonResponse({
+        success: false,
+        message: rateLimit.status === 429
+          ? "Too many booking requests. Please wait before trying again."
+          : "Booking service is temporarily unavailable."
+      }, rateLimit.status, rateLimit.retryAfter
+        ? { "Retry-After": String(rateLimit.retryAfter) }
+        : {});
+    }
+
+    let data;
+
+    try {
+      data = await readLimitedJson(request);
+    } catch (error) {
+      if (error.message === "BODY_TOO_LARGE") {
+        return jsonResponse({
+          success: false,
+          message: "Request is too large."
+        }, 413);
+      }
+
+      return jsonResponse({
+        success: false,
+        message: "Invalid request."
+      }, 400);
+    }
+
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      return jsonResponse({
+        success: false,
+        message: "Invalid booking details."
+      }, 400);
+    }
 
     if (String(data.website || "").trim()) {
       return jsonResponse({
@@ -58,11 +204,13 @@ export async function onRequestPost({ request, env }) {
     const notes = String(data.notes || "").trim();
 
     if (
-      !fullName || fullName.length > 100 ||
+      !fullName ||
+      fullName.length > 100 ||
       !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
       email.length > 254 ||
       !/^[+0-9()\-\s]{7,20}$/.test(phone) ||
-      !service || service.length > 150 ||
+      !service ||
+      service.length > 150 ||
       !/^\d{4}-\d{2}-\d{2}$/.test(appointmentDate) ||
       !/^([01]\d|2[0-3]):[0-5]\d$/.test(appointmentTime) ||
       notes.length > 1000
@@ -73,7 +221,9 @@ export async function onRequestPost({ request, env }) {
       }, 400);
     }
 
-    const selectedDate = new Date(`${appointmentDate}T00:00:00.000Z`);
+    const selectedDate = new Date(
+      `${appointmentDate}T00:00:00.000Z`
+    );
 
     if (
       Number.isNaN(selectedDate.getTime()) ||
@@ -95,7 +245,10 @@ export async function onRequestPost({ request, env }) {
     };
 
     // Find an existing customer by email.
-    const customerUrl = new URL(`${supabaseUrl}/rest/v1/customers`);
+    const customerUrl = new URL(
+      `${supabaseUrl}/rest/v1/customers`
+    );
+
     customerUrl.searchParams.set("email", `eq.${email}`);
     customerUrl.searchParams.set("select", "id");
     customerUrl.searchParams.set("limit", "1");
@@ -159,7 +312,7 @@ export async function onRequestPost({ request, env }) {
       customerId = created[0].id;
     }
 
-    // Atomically check availability and create the pending appointment.
+    // Atomically check availability and create the appointment.
     const bookingResponse = await fetch(
       `${supabaseUrl}/rest/v1/rpc/create_booking_if_available`,
       {
@@ -175,14 +328,25 @@ export async function onRequestPost({ request, env }) {
       }
     );
 
-    const bookingResult = await bookingResponse.json();
+    let bookingResult;
+
+    try {
+      bookingResult = await bookingResponse.json();
+    } catch {
+      throw new Error("Booking service returned an invalid response.");
+    }
 
     if (!bookingResponse.ok) {
-      console.error("Booking RPC error:", bookingResult);
+      console.error(
+        "Booking RPC failed:",
+        bookingResponse.status
+      );
 
       return jsonResponse({
         success: false,
-        message: "The booking could not be processed. Please try again."
+        message: bookingResponse.status === 409
+          ? "That slot is no longer available. Please select another time."
+          : "The booking could not be processed. Please try again."
       }, bookingResponse.status === 409 ? 409 : 500);
     }
 
@@ -194,47 +358,13 @@ export async function onRequestPost({ request, env }) {
       }, 409);
     }
 
-    // Retrieve the exact newly created appointment ID.
-    // This ID becomes the customer's private booking reference.
-    let bookingReference = null;
-
-    const appointmentUrl = new URL(
-      `${supabaseUrl}/rest/v1/appointments`
-    );
-
-    appointmentUrl.searchParams.set(
-      "customer_id",
-      `eq.${customerId}`
-    );
-    appointmentUrl.searchParams.set(
-      "appointment_date",
-      `eq.${appointmentDate}`
-    );
-    appointmentUrl.searchParams.set(
-      "appointment_time",
-      `eq.${appointmentTime}:00`
-    );
-    appointmentUrl.searchParams.set(
-      "service_name",
-      `eq.${service}`
-    );
-    appointmentUrl.searchParams.set("select", "id");
-    appointmentUrl.searchParams.set("order", "created_at.desc");
-    appointmentUrl.searchParams.set("limit", "1");
-
-    const referenceResponse = await fetch(appointmentUrl, {
-      headers: dbHeaders
-    });
-
-    if (referenceResponse.ok) {
-      const rows = await referenceResponse.json();
-      bookingReference = rows?.[0]?.id || null;
-    } else {
-      console.error(
-        "Booking reference retrieval failed:",
-        await referenceResponse.text()
-      );
-    }
+    // Use the exact appointment ID returned by the RPC.
+    // Do not guess the newest appointment using a customer/date query.
+    const bookingReference =
+      bookingResult.appointment_id ||
+      bookingResult.booking_reference ||
+      bookingResult.id ||
+      null;
 
     return jsonResponse({
       success: true,
@@ -243,7 +373,7 @@ export async function onRequestPost({ request, env }) {
     }, 201);
 
   } catch (error) {
-    console.error("Booking API error:", error);
+    console.error("Booking API error:", error.message);
 
     return jsonResponse({
       success: false,
