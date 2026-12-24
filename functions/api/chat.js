@@ -1,4 +1,3 @@
-
 const SYSTEM_PROMPT = `
 You are Glow Beauty AI, a professional, friendly and knowledgeable skincare concierge for a beauty clinic.
 
@@ -18,7 +17,7 @@ MULTI-PART CUSTOMER QUESTIONS:
 - Never ignore numbered questions or answer only the first part.
 - Follow the customer's original question order.
 - Use numbered sections when the customer asks multiple questions.
-- If information is unavailable, say so for that item and continue answering the other questions.
+- If information is unavailable, say so for that item and continue answering the other parts.
 
 SKINCARE ROUTINES:
 - Keep routines simple, practical and suitable for the customer's experience level.
@@ -129,6 +128,56 @@ function jsonResponse(data, status = 200) {
   });
 }
 
+// Basic per-IP abuse protection using the Cloudflare KV binding RATE_LIMIT.
+// KV is eventually consistent, so this is a best-effort limit, not a strict
+// globally atomic counter.
+async function checkChatRateLimit(request, env) {
+  if (!env.RATE_LIMIT) {
+    console.error("RATE_LIMIT KV binding is missing.");
+    return { allowed: false, status: 503, retryAfter: 60 };
+  }
+
+  const ip = request.headers.get("CF-Connecting-IP");
+  if (!ip) {
+    // Do not trust arbitrary X-Forwarded-For values as a substitute.
+    return { allowed: false, status: 403, retryAfter: 60 };
+  }
+
+  const now = Date.now();
+  const windowSeconds = 60;
+  const limit = 20;
+  const windowId = Math.floor(now / (windowSeconds * 1000));
+
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(ip)
+  );
+
+  const ipHash = Array.from(new Uint8Array(digest))
+    .map(byte => byte.toString(16).padStart(2, "0"))
+    .join("");
+
+  const key = `chat:${ipHash}:${windowId}`;
+  const current = Number(await env.RATE_LIMIT.get(key) || 0);
+
+  if (current >= limit) {
+    const retryAfter = Math.max(
+      1,
+      windowSeconds - Math.floor((now / 1000) % windowSeconds)
+    );
+
+    return { allowed: false, status: 429, retryAfter };
+  }
+
+  await env.RATE_LIMIT.put(
+    key,
+    String(current + 1),
+    { expirationTtl: 120 }
+  );
+
+  return { allowed: true };
+}
+
 function markdownToPlainText(input) {
   const lines = String(input || "")
     .replace(/\r/g, "")
@@ -151,11 +200,13 @@ function markdownToPlainText(input) {
 
     if (usefulRows.length > 1) {
       const headers = usefulRows[0];
+
       usefulRows.slice(1).forEach(row => {
         const entries = headers.map((header, index) => {
           const value = row[index] || "";
           return header ? `${header}: ${value}` : value;
         }).filter(Boolean);
+
         output.push(entries.join(" | "));
       });
     } else {
@@ -215,12 +266,16 @@ function redactPersonalInformation(text) {
   return text
     .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[email redacted]")
     .replace(/(?:\+?\d[\d\s().-]{7,}\d)/g, value =>
-      value.replace(/\D/g, "").length >= 10 ? "[phone number redacted]" : value
+      value.replace(/\D/g, "").length >= 10
+        ? "[phone number redacted]"
+        : value
     );
 }
 
 function findReference(text) {
-  return text.match(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i);
+  return text.match(
+    /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i
+  );
 }
 
 function formatAppointmentDate(value) {
@@ -233,9 +288,11 @@ function formatAppointmentTime(value) {
   const parts = String(value || "").split(":");
   const hour = Number(parts[0]);
   const minute = parts[1] || "00";
+
   if (!Number.isInteger(hour) || hour < 0 || hour > 23) {
     return String(value || "Time unavailable");
   }
+
   return `${hour % 12 || 12}:${minute} ${hour >= 12 ? "PM" : "AM"}`;
 }
 
@@ -244,7 +301,10 @@ async function lookupAppointment(reference, env) {
   const lookupUrl = new URL(`${supabaseUrl}/rest/v1/appointments`);
 
   lookupUrl.searchParams.set("id", `eq.${reference}`);
-  lookupUrl.searchParams.set("select", "service_name,appointment_date,appointment_time,status");
+  lookupUrl.searchParams.set(
+    "select",
+    "service_name,appointment_date,appointment_time,status"
+  );
   lookupUrl.searchParams.set("limit", "1");
 
   const response = await fetch(lookupUrl, {
@@ -255,11 +315,16 @@ async function lookupAppointment(reference, env) {
   });
 
   if (!response.ok) {
-    console.error("Appointment lookup failed:", response.status, await response.text());
+    console.error(
+      "Appointment lookup failed:",
+      response.status,
+      await response.text()
+    );
     throw new Error("Appointment lookup failed.");
   }
 
   const records = await response.json();
+
   if (!records.length) return { found: false };
 
   return { found: true, appointment: records[0] };
@@ -270,17 +335,27 @@ async function lookupAppointment(reference, env) {
 function buildGuardedTreatmentReply(customerText) {
   const text = String(customerText || "").toLowerCase();
 
-  const emergencySymptoms = /\b(difficulty breathing|trouble breathing|can't breathe|cannot breathe|difficulty swallowing|throat tightness|swelling of (?:the )?(?:lips|mouth|tongue|throat)|swollen (?:lips|tongue|throat)|fainting|severe dizziness)\b/i.test(text);
+  const emergencySymptoms =
+    /\b(difficulty breathing|trouble breathing|can't breathe|cannot breathe|difficulty swallowing|throat tightness|swelling of (?:the )?(?:lips|mouth|tongue|throat)|swollen (?:lips|tongue|throat)|fainting|severe dizziness)\b/i.test(text);
+
   if (emergencySymptoms) return null;
 
-  const mentionsTreatment = /\b(hydrafacial|hydra facial|chemical peel|facial|laser treatment)\b/i.test(text);
-  const asksPersonalChoice = /\b(which treatment|what treatment|which one|would you recommend|do you recommend|should i (choose|get|try|have)|what would suit|suitable for me|best for me|might suit|recommend for my skin)\b/i.test(text);
+  const mentionsTreatment =
+    /\b(hydrafacial|hydra facial|chemical peel|facial|laser treatment)\b/i.test(text);
+
+  const asksPersonalChoice =
+    /\b(which treatment|what treatment|which one|would you recommend|do you recommend|should i (choose|get|try|have)|what would suit|suitable for me|best for me|might suit|recommend for my skin)\b/i.test(text);
 
   if (!mentionsTreatment || !asksPersonalChoice) return null;
 
-  const asksPrice = /\b(price|pricing|cost|how much|fee|charge)\b/i.test(text);
-  const asksDuration = /\b(duration|how long|how much time|time does it take|minutes|hours)\b/i.test(text);
-  const asksFrequency = /\b(how often|frequency|how frequently|repeat|repeated|again|how many times|schedule)\b/i.test(text);
+  const asksPrice =
+    /\b(price|pricing|cost|how much|fee|charge)\b/i.test(text);
+
+  const asksDuration =
+    /\b(duration|how long|how much time|time does it take|minutes|hours)\b/i.test(text);
+
+  const asksFrequency =
+    /\b(how often|frequency|how frequently|repeat|repeated|again|how many times|schedule)\b/i.test(text);
 
   const parts = [
     "Treatment suitability: I can't determine which procedure is right for your skin from a chat description alone. Chemical peels and HydraFacial are different procedures and either may cause irritation or other side effects. A qualified skincare professional should assess your skin sensitivity, current skin condition, allergies and skincare or medication use before recommending a treatment."
@@ -299,6 +374,7 @@ function buildGuardedTreatmentReply(customerText) {
   }
 
   parts.push("To submit an appointment request, visit: https://luxury-beauty-ai-5zz.pages.dev/booking.html. A submitted request remains pending until clinic staff confirm it.");
+
   return parts.join("\n\n");
 }
 
@@ -306,14 +382,21 @@ function buildGuardedTreatmentReply(customerText) {
 function applyClinicInformationGuard(reply, customerText) {
   const output = markdownToPlainText(reply);
   const text = String(customerText || "").toLowerCase();
-  const mentionsTreatment = /\b(hydrafacial|hydra facial|chemical peel|facial|laser treatment|skin treatment)\b/i.test(text);
+
+  const mentionsTreatment =
+    /\b(hydrafacial|hydra facial|chemical peel|facial|laser treatment|skin treatment)\b/i.test(text);
 
   // Do not interfere with ordinary skincare routine questions.
   if (!mentionsTreatment) return output;
 
-  const asksPrice = /\b(price|pricing|cost|how much|fee|charge)\b/i.test(text);
-  const asksDuration = /\b(duration|how long|how much time|time does it take|minutes|hours)\b/i.test(text);
-  const asksFrequency = /\b(how often|frequency|how frequently|repeat|repeated|again|how many times|schedule)\b/i.test(text);
+  const asksPrice =
+    /\b(price|pricing|cost|how much|fee|charge)\b/i.test(text);
+
+  const asksDuration =
+    /\b(duration|how long|how much time|time does it take|minutes|hours)\b/i.test(text);
+
+  const asksFrequency =
+    /\b(how often|frequency|how frequently|repeat|repeated|again|how many times|schedule)\b/i.test(text);
 
   // When clinic-specific treatment details are requested, answer deterministically.
   // This prevents the model from supplying unsupported estimates or schedules.
@@ -338,23 +421,55 @@ function applyClinicInformationGuard(reply, customerText) {
 
   return output || "I don't have verified clinic-specific information for that question. Please contact clinic staff for confirmation.";
 }
-
 export async function onRequestPost({ request, env }) {
   try {
+    // Apply rate limiting before processing the chat request.
+    const rateLimit = await checkChatRateLimit(request, env);
+
+    if (!rateLimit.allowed) {
+      return jsonResponse(
+        {
+          success: false,
+          error: rateLimit.status === 429
+            ? "Too many requests. Please wait a moment and try again."
+            : "Chat service is temporarily unavailable."
+        },
+        rateLimit.status,
+        {
+          "Retry-After": String(rateLimit.retryAfter)
+        }
+      );
+    }
+
     if (!env.GROQ_API_KEY) {
-      return jsonResponse({ success: false, error: "AI service is not configured." }, 500);
+      return jsonResponse(
+        { success: false, error: "AI service is not configured." },
+        500
+      );
     }
 
     let body;
+
     try {
       body = await request.json();
     } catch {
-      return jsonResponse({ success: false, error: "Invalid JSON request body." }, 400);
+      return jsonResponse(
+        { success: false, error: "Invalid JSON request body." },
+        400
+      );
     }
 
     const messages = body.messages;
-    if (!Array.isArray(messages) || messages.length === 0 || messages.length > 20) {
-      return jsonResponse({ success: false, error: "Please provide between 1 and 20 messages." }, 400);
+
+    if (
+      !Array.isArray(messages) ||
+      messages.length === 0 ||
+      messages.length > 20
+    ) {
+      return jsonResponse(
+        { success: false, error: "Please provide between 1 and 20 messages." },
+        400
+      );
     }
 
     for (const message of messages) {
@@ -365,21 +480,35 @@ export async function onRequestPost({ request, env }) {
         !message.content.trim() ||
         message.content.length > 4000
       ) {
-        return jsonResponse({ success: false, error: "Invalid message format." }, 400);
+        return jsonResponse(
+          { success: false, error: "Invalid message format." },
+          400
+        );
       }
     }
 
-    const latestUserMessage = [...messages].reverse().find(message => message.role === "user");
+    const latestUserMessage = [...messages]
+      .reverse()
+      .find(message => message.role === "user");
+
     if (!latestUserMessage) {
-      return jsonResponse({ success: false, error: "A customer message is required." }, 400);
+      return jsonResponse(
+        { success: false, error: "A customer message is required." },
+        400
+      );
     }
 
     const customerText = latestUserMessage.content.trim();
 
-    // Handle personal treatment selection deterministically instead of relying on the model.
-    const guardedTreatmentReply = buildGuardedTreatmentReply(customerText);
+    // Handle personal treatment selection deterministically.
+    const guardedTreatmentReply =
+      buildGuardedTreatmentReply(customerText);
+
     if (guardedTreatmentReply) {
-      return jsonResponse({ success: true, reply: guardedTreatmentReply });
+      return jsonResponse({
+        success: true,
+        reply: guardedTreatmentReply
+      });
     }
 
     // Only trigger a booking lookup for an explicit existing-booking status request.
@@ -390,10 +519,13 @@ export async function onRequestPost({ request, env }) {
       /\b(?:tell me|let me know)\b.{0,50}\b(?:if|whether)\s+my\s+(?:booking|appointment|reservation)\b.{0,40}\b(?:confirmed|pending|cancelled|canceled|completed|booked)\b/i.test(customerText);
 
     let referenceMatch = findReference(customerText);
+
     if (!referenceMatch && asksStatus) {
       for (let i = messages.length - 1; i >= 0; i--) {
         if (messages[i].role !== "user") continue;
+
         const previousReference = findReference(messages[i].content);
+
         if (previousReference) {
           referenceMatch = previousReference;
           break;
@@ -401,9 +533,15 @@ export async function onRequestPost({ request, env }) {
       }
     }
 
-    const isReferenceOnly = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(customerText);
-    const mentionsReference = /\b(reference|booking)\b/i.test(customerText);
-    const shouldLookup = Boolean(referenceMatch) && (asksStatus || isReferenceOnly || mentionsReference);
+    const isReferenceOnly =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(customerText);
+
+    const mentionsReference =
+      /\b(reference|booking)\b/i.test(customerText);
+
+    const shouldLookup =
+      Boolean(referenceMatch) &&
+      (asksStatus || isReferenceOnly || mentionsReference);
 
     if (asksStatus && !referenceMatch) {
       return jsonResponse({
@@ -415,22 +553,33 @@ export async function onRequestPost({ request, env }) {
     // Return actual database status, without asking the language model to guess.
     if (shouldLookup) {
       if (!env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY) {
-        return jsonResponse({ success: false, error: "Appointment lookup is not configured." }, 500);
+        return jsonResponse(
+          { success: false, error: "Appointment lookup is not configured." },
+          500
+        );
       }
 
       const lookup = await lookupAppointment(referenceMatch[0], env);
+
       if (!lookup.found) {
-        return jsonResponse({ success: true, reply: "I couldn't find an appointment with that reference. Please check it and try again." });
+        return jsonResponse({
+          success: true,
+          reply: "I couldn't find an appointment with that reference. Please check it and try again."
+        });
       }
 
       const appointment = lookup.appointment;
+
       const statusMessages = {
         pending: "is still pending and awaiting clinic confirmation",
         confirmed: "is confirmed",
         cancelled: "has been cancelled",
         completed: "has been marked as completed"
       };
-      const actualStatus = statusMessages[appointment.status] || `has the status ${appointment.status}`;
+
+      const actualStatus =
+        statusMessages[appointment.status] ||
+        `has the status ${appointment.status}`;
 
       return jsonResponse({
         success: true,
@@ -442,7 +591,10 @@ export async function onRequestPost({ request, env }) {
       });
     }
 
-    if (containsEmail(customerText) || containsPhoneNumber(customerText)) {
+    if (
+      containsEmail(customerText) ||
+      containsPhoneNumber(customerText)
+    ) {
       return jsonResponse({
         success: true,
         reply: "For your privacy, please don't share phone numbers or email addresses in this chat. Use the secure appointment form for booking details."
@@ -454,41 +606,78 @@ export async function onRequestPost({ request, env }) {
       content: redactPersonalInformation(message.content.trim())
     }));
 
-    const groqResponse = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${env.GROQ_API_KEY}`,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        model: "openai/gpt-oss-20b",
-        messages: [
-          { role: "system", content: SYSTEM_PROMPT },
-          ...safeMessages
-        ],
-        temperature: 0.3,
-        max_tokens: 1200
-      })
-    });
+    const groqResponse = await fetch(
+      "https://api.groq.com/openai/v1/chat/completions",
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${env.GROQ_API_KEY}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          model: "openai/gpt-oss-20b",
+          messages: [
+            { role: "system", content: SYSTEM_PROMPT },
+            ...safeMessages
+          ],
+          temperature: 0.3,
+          max_tokens: 1200
+        })
+      }
+    );
 
     if (!groqResponse.ok) {
       const errorText = await groqResponse.text();
-      console.error("Groq API error:", groqResponse.status, errorText);
-      return jsonResponse({ success: false, error: "The AI service is temporarily unavailable." }, 502);
+
+      console.error(
+        "Groq API error:",
+        groqResponse.status,
+        errorText
+      );
+
+      return jsonResponse(
+        {
+          success: false,
+          error: "The AI service is temporarily unavailable."
+        },
+        502
+      );
     }
 
     const result = await groqResponse.json();
-    const rawReply = result?.choices?.[0]?.message?.content;
+
+    const rawReply =
+      result?.choices?.[0]?.message?.content;
+
     if (typeof rawReply !== "string" || !rawReply.trim()) {
-      return jsonResponse({ success: false, error: "The AI returned an empty response." }, 502);
+      return jsonResponse(
+        {
+          success: false,
+          error: "The AI returned an empty response."
+        },
+        502
+      );
     }
 
     const cleanedReply = markdownToPlainText(rawReply);
-    const guardedReply = applyClinicInformationGuard(cleanedReply, customerText);
 
-    return jsonResponse({ success: true, reply: guardedReply });
+    const guardedReply =
+      applyClinicInformationGuard(cleanedReply, customerText);
+
+    return jsonResponse({
+      success: true,
+      reply: guardedReply
+    });
+
   } catch (error) {
     console.error("Chat API error:", error);
-    return jsonResponse({ success: false, error: "An unexpected server error occurred." }, 500);
+
+    return jsonResponse(
+      {
+        success: false,
+        error: "An unexpected server error occurred."
+      },
+      500
+    );
   }
 }
