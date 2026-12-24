@@ -2,14 +2,117 @@
 const ADMIN_USER_ID = "f28c8ccc-6aeb-46db-b388-a1238030544d";
 const ALLOWED_ORIGIN = "https://luxury-beauty-ai-5zz.pages.dev";
 
-function jsonResponse(data, status = 200) {
+const MAX_BODY_SIZE = 8 * 1024;
+const MAX_REQUESTS = 30;
+const WINDOW_SECONDS = 60;
+
+function jsonResponse(data, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
-      "Cache-Control": "no-store"
+      "Cache-Control": "no-store",
+      "Access-Control-Allow-Origin": ALLOWED_ORIGIN,
+      "Vary": "Origin",
+      ...extraHeaders
     }
   });
+}
+
+async function checkRateLimit(request, env) {
+  if (!env.RATE_LIMIT) {
+    console.error("RATE_LIMIT KV binding is missing.");
+    return { allowed: false, status: 503 };
+  }
+
+  const ip = request.headers.get("CF-Connecting-IP");
+
+  if (!ip) {
+    return { allowed: false, status: 403 };
+  }
+
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(ip)
+  );
+
+  const ipHash = Array.from(new Uint8Array(digest))
+    .map(byte => byte.toString(16).padStart(2, "0"))
+    .join("");
+
+  const now = Date.now();
+  const windowId = Math.floor(now / (WINDOW_SECONDS * 1000));
+  const key = `admin-chat:${ipHash}:${windowId}`;
+
+  const current = Number(await env.RATE_LIMIT.get(key) || 0);
+
+  if (current >= MAX_REQUESTS) {
+    const retryAfter = Math.max(
+      1,
+      WINDOW_SECONDS - Math.floor((now / 1000) % WINDOW_SECONDS)
+    );
+
+    return { allowed: false, status: 429, retryAfter };
+  }
+
+  await env.RATE_LIMIT.put(
+    key,
+    String(current + 1),
+    { expirationTtl: WINDOW_SECONDS + 60 }
+  );
+
+  return { allowed: true };
+}
+
+async function readLimitedJson(request) {
+  const contentLength = Number(
+    request.headers.get("Content-Length") || 0
+  );
+
+  if (contentLength > MAX_BODY_SIZE) {
+    throw new Error("BODY_TOO_LARGE");
+  }
+
+  if (!request.body) {
+    throw new Error("INVALID_BODY");
+  }
+
+  const reader = request.body.getReader();
+  const chunks = [];
+  let totalSize = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+
+      if (done) break;
+
+      totalSize += value.byteLength;
+
+      if (totalSize > MAX_BODY_SIZE) {
+        await reader.cancel();
+        throw new Error("BODY_TOO_LARGE");
+      }
+
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const bytes = new Uint8Array(totalSize);
+  let offset = 0;
+
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.length;
+  }
+
+  try {
+    return JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    throw new Error("INVALID_BODY");
+  }
 }
 
 function isValidTimeZone(timeZone) {
@@ -44,13 +147,13 @@ function addDays(dateString, amount) {
 
 function getMonday(dateString) {
   const date = new Date(`${dateString}T00:00:00.000Z`);
-  const day = date.getUTCDay();
-  const daysSinceMonday = (day + 6) % 7;
+  const daysSinceMonday = (date.getUTCDay() + 6) % 7;
   return addDays(dateString, -daysSinceMonday);
 }
 
 function formatDate(dateString) {
   const [year, month, day] = dateString.split("-");
+
   const date = new Date(Date.UTC(
     Number(year),
     Number(month) - 1,
@@ -72,7 +175,7 @@ function formatTime(value) {
   const hour = Number(hourValue);
 
   if (!Number.isInteger(hour) || hour < 0 || hour > 23) {
-    return String(value);
+    return "Time unavailable";
   }
 
   return `${hour % 12 || 12}:${minute || "00"} ${hour >= 12 ? "PM" : "AM"}`;
@@ -89,7 +192,16 @@ async function verifyAdmin(request, env) {
     };
   }
 
-  const token = authorization.slice(7);
+  const token = authorization.slice(7).trim();
+
+  if (!token || token.length > 4096) {
+    return {
+      ok: false,
+      status: 401,
+      message: "Your session is invalid. Please sign in again."
+    };
+  }
+
   const baseUrl = env.SUPABASE_URL.replace(/\/+$/, "");
 
   const response = await fetch(`${baseUrl}/auth/v1/user`, {
@@ -141,10 +253,7 @@ async function fetchAppointments(env, startDate, endDate, statusFilter) {
 
   if (statusFilter) {
     if (Array.isArray(statusFilter)) {
-      url.searchParams.set(
-        "status",
-        `in.(${statusFilter.join(",")})`
-      );
+      url.searchParams.set("status", `in.(${statusFilter.join(",")})`);
     } else {
       url.searchParams.set("status", `eq.${statusFilter}`);
     }
@@ -158,38 +267,25 @@ async function fetchAppointments(env, startDate, endDate, statusFilter) {
   });
 
   if (!response.ok) {
-    console.error(
-      "Appointment query failed:",
-      response.status,
-      await response.text()
-    );
-
+    console.error("Appointment query failed:", response.status);
     throw new Error("Unable to retrieve appointment records.");
   }
 
   const appointments = await response.json();
 
-  // Retrieve names only. Email addresses and phone numbers are not needed.
   const customerIds = [
     ...new Set(
-      appointments
-        .map(item => item.customer_id)
-        .filter(Boolean)
+      appointments.map(item => item.customer_id).filter(Boolean)
     )
   ];
 
   let customerNames = {};
 
   if (customerIds.length) {
-    const customerUrl = new URL(
-      `${baseUrl}/rest/v1/customers`
-    );
+    const customerUrl = new URL(`${baseUrl}/rest/v1/customers`);
 
     customerUrl.searchParams.set("select", "id,full_name");
-    customerUrl.searchParams.set(
-      "id",
-      `in.(${customerIds.join(",")})`
-    );
+    customerUrl.searchParams.set("id", `in.(${customerIds.join(",")})`);
 
     const customerResponse = await fetch(customerUrl, {
       headers: {
@@ -208,10 +304,7 @@ async function fetchAppointments(env, startDate, endDate, statusFilter) {
         ])
       );
     } else {
-      console.error(
-        "Customer name lookup failed:",
-        await customerResponse.text()
-      );
+      console.error("Customer name lookup failed:", customerResponse.status);
     }
   }
 
@@ -226,14 +319,12 @@ function formatAppointmentList(records) {
     return "No matching appointments were found.";
   }
 
-  const lines = records.slice(0, 25).map((item, index) => {
-    return `${index + 1}. ${item.customer_name} — ${item.service_name} — ${formatDate(item.appointment_date)} at ${formatTime(item.appointment_time)} — ${item.status}`;
-  });
+  const lines = records.slice(0, 25).map((item, index) =>
+    `${index + 1}. ${item.customer_name} — ${item.service_name} — ${formatDate(item.appointment_date)} at ${formatTime(item.appointment_time)} — ${item.status}`
+  );
 
   if (records.length > 25) {
-    lines.push(
-      `Showing 25 of ${records.length} matching appointments.`
-    );
+    lines.push(`Showing 25 of ${records.length} matching appointments.`);
   }
 
   return lines.join("\n");
@@ -256,15 +347,10 @@ async function answerAppointmentQuestion(message, timeZone, env) {
   const asksTomorrow = /\b(tomorrow|coming tomorrow)\b/.test(text);
   const asksToday = /\b(today|today's|todays)\b/.test(text);
 
-  // Cancelled appointments from Monday through today.
   if (asksCancelled && asksThisWeek) {
     const weekStart = getMonday(today);
-
     const records = await fetchAppointments(
-      env,
-      weekStart,
-      today,
-      "cancelled"
+      env, weekStart, today, "cancelled"
     );
 
     return {
@@ -274,14 +360,8 @@ async function answerAppointmentQuestion(message, timeZone, env) {
     };
   }
 
-  // Pending appointments scheduled for today.
   if (asksPending && asksToday) {
-    const records = await fetchAppointments(
-      env,
-      today,
-      today,
-      "pending"
-    );
+    const records = await fetchAppointments(env, today, today, "pending");
 
     return {
       reply:
@@ -290,14 +370,8 @@ async function answerAppointmentQuestion(message, timeZone, env) {
     };
   }
 
-  // Confirmed appointments scheduled for today.
   if (asksConfirmed && asksToday) {
-    const records = await fetchAppointments(
-      env,
-      today,
-      today,
-      "confirmed"
-    );
+    const records = await fetchAppointments(env, today, today, "confirmed");
 
     return {
       reply:
@@ -306,13 +380,9 @@ async function answerAppointmentQuestion(message, timeZone, env) {
     };
   }
 
-  // Tomorrow's upcoming appointments: pending and confirmed only.
   if (asksTomorrow) {
     const records = await fetchAppointments(
-      env,
-      tomorrow,
-      tomorrow,
-      ["pending", "confirmed"]
+      env, tomorrow, tomorrow, ["pending", "confirmed"]
     );
 
     const pendingCount = records.filter(
@@ -331,39 +401,23 @@ async function answerAppointmentQuestion(message, timeZone, env) {
     };
   }
 
-  // General daily appointment summary.
-  if (asksToday && /\b(appointment|appointments|booking|bookings|summary)\b/.test(text)) {
-    const records = await fetchAppointments(
-      env,
-      today,
-      today,
-      null
-    );
+  if (
+    asksToday &&
+    /\b(appointment|appointments|booking|bookings|summary)\b/.test(text)
+  ) {
+    const records = await fetchAppointments(env, today, today, null);
 
-    const pendingCount = records.filter(
-      item => item.status === "pending"
-    ).length;
-
-    const confirmedCount = records.filter(
-      item => item.status === "confirmed"
-    ).length;
-
-    const cancelledCount = records.filter(
-      item => item.status === "cancelled"
-    ).length;
-
-    const completedCount = records.filter(
-      item => item.status === "completed"
-    ).length;
+    const count = status =>
+      records.filter(item => item.status === status).length;
 
     return {
       reply:
         `Today's appointment summary — ${formatDate(today)}\n\n` +
         `Total appointments: ${records.length}\n` +
-        `Pending: ${pendingCount}\n` +
-        `Confirmed: ${confirmedCount}\n` +
-        `Cancelled: ${cancelledCount}\n` +
-        `Completed: ${completedCount}\n\n` +
+        `Pending: ${count("pending")}\n` +
+        `Confirmed: ${count("confirmed")}\n` +
+        `Cancelled: ${count("cancelled")}\n` +
+        `Completed: ${count("completed")}\n\n` +
         formatAppointmentList(records)
     };
   }
@@ -383,7 +437,7 @@ export async function onRequestPost({ request, env }) {
   try {
     const origin = request.headers.get("Origin");
 
-    if (origin && origin !== ALLOWED_ORIGIN) {
+    if (!origin || origin !== ALLOWED_ORIGIN) {
       return jsonResponse({
         success: false,
         error: "Request not allowed."
@@ -395,6 +449,28 @@ export async function onRequestPost({ request, env }) {
         success: false,
         error: "Database service is not configured."
       }, 500);
+    }
+
+    const contentType = request.headers.get("Content-Type") || "";
+
+    if (!/^application\/json(?:\s*;|$)/i.test(contentType)) {
+      return jsonResponse({
+        success: false,
+        error: "JSON content type is required."
+      }, 415);
+    }
+
+    const rateLimit = await checkRateLimit(request, env);
+
+    if (!rateLimit.allowed) {
+      return jsonResponse({
+        success: false,
+        error: rateLimit.status === 429
+          ? "Too many requests. Please wait and try again."
+          : "Business AI is temporarily unavailable."
+      }, rateLimit.status, rateLimit.retryAfter
+        ? { "Retry-After": String(rateLimit.retryAfter) }
+        : {});
     }
 
     const authorization = await verifyAdmin(request, env);
@@ -409,15 +485,26 @@ export async function onRequestPost({ request, env }) {
     let body;
 
     try {
-      body = await request.json();
-    } catch {
+      body = await readLimitedJson(request);
+    } catch (error) {
+      return jsonResponse({
+        success: false,
+        error: error.message === "BODY_TOO_LARGE"
+          ? "Request is too large."
+          : "Invalid request."
+      }, error.message === "BODY_TOO_LARGE" ? 413 : 400);
+    }
+
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
       return jsonResponse({
         success: false,
         error: "Invalid request."
       }, 400);
     }
 
-    const message = String(body.message || "").trim();
+    const message = typeof body.message === "string"
+      ? body.message.trim()
+      : "";
 
     if (!message || message.length > 1500) {
       return jsonResponse({
@@ -426,7 +513,11 @@ export async function onRequestPost({ request, env }) {
       }, 400);
     }
 
-    const requestedTimeZone = String(body.timeZone || "Asia/Kolkata");
+    const requestedTimeZone =
+      typeof body.timeZone === "string" &&
+      body.timeZone.length <= 100
+        ? body.timeZone
+        : "Asia/Kolkata";
 
     const timeZone = isValidTimeZone(requestedTimeZone)
       ? requestedTimeZone
@@ -444,11 +535,11 @@ export async function onRequestPost({ request, env }) {
     });
 
   } catch (error) {
-    console.error("Glow Business AI error:", error);
+    console.error("Glow Business AI error:", error.message);
 
     return jsonResponse({
       success: false,
-      error: error.message || "Glow Business AI could not process your request."
+      error: "Glow Business AI could not process your request. Please try again."
     }, 500);
   }
 }
