@@ -83,7 +83,15 @@ button:disabled { cursor: not-allowed; opacity: .5; }
     <div class="text-center mb-8">
       <span class="material-symbols-outlined text-4xl gold-accent">auto_awesome</span>
       <h1 class="text-3xl font-semibold mt-3">Glow Beauty AI</h1>
-      <p class="text-sm text-gray-500 mt-2">Administrator &amp; staff dashboard</p>
+      <p class="text-sm text-gray-500 mt-2">Administrator &amp; staff dashboard · Portfolio demo</p>
+    </div>
+
+    <div class="rounded-lg border border-amber-200 bg-amber-50 p-3 mb-5 text-left">
+      <p class="text-xs font-semibold uppercase tracking-wider text-amber-900">Portfolio demonstration</p>
+      <p class="text-xs text-amber-900 mt-2 leading-relaxed">
+        Glow Beauty AI is an experimental software demonstration, not an operating salon or beauty business.
+        Use demonstration information only. Do not enter real customer, sensitive personal or payment information.
+      </p>
     </div>
 
     <form id="loginForm" class="space-y-5">
@@ -98,6 +106,10 @@ button:disabled { cursor: not-allowed; opacity: .5; }
       <div class="text-right">
         <button id="forgotPassword" type="button" class="auth-link">Forgot Password?</button>
       </div>
+      <label class="flex items-start gap-2 text-xs text-gray-600 leading-relaxed">
+        <input type="checkbox" required class="mt-0.5 rounded border-gray-300 text-amber-700 focus:ring-amber-600">
+        <span>I understand this is a portfolio demo and will use demonstration information only.</span>
+      </label>
       <button id="loginButton" type="submit" class="w-full bg-black text-white rounded-lg py-3 font-semibold text-sm">Sign In</button>
       <p id="authStatus" class="auth-status text-xs text-center text-gray-500" role="status" aria-live="polite"></p>
     </form>
@@ -161,8 +173,11 @@ button:disabled { cursor: not-allowed; opacity: .5; }
       <span class="material-symbols-outlined text-4xl gold-accent">lock_reset</span>
       <h1 class="text-3xl font-semibold mt-3">Forgot Password?</h1>
       <p class="text-sm text-gray-500 mt-2 leading-relaxed">
-        Enter the email address associated with your account.
-        We'll send you a link to reset your password.
+        Enter the email address associated with your demo administrator or staff account.
+        We'll send you a password reset link if the account exists.
+      </p>
+      <p class="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-3 mt-4 text-left">
+        This is a portfolio software demo, not a live beauty business. Use this recovery feature only for the demo account.
       </p>
     </div>
     <form id="forgotForm" class="space-y-5">
@@ -170,6 +185,10 @@ button:disabled { cursor: not-allowed; opacity: .5; }
         <label for="forgotEmail" class="block text-sm font-medium mb-2">Email address</label>
         <input id="forgotEmail" class="auth-input" type="email" autocomplete="email" placeholder="Enter your registered email" required>
       </div>
+      <label class="flex items-start gap-2 text-xs text-gray-600 leading-relaxed">
+        <input type="checkbox" required class="mt-0.5 rounded border-gray-300 text-amber-700 focus:ring-amber-600">
+        <span>I understand this is a portfolio demo and am using the password recovery feature only for its demo account.</span>
+      </label>
       <button id="sendResetButton" type="submit" class="w-full bg-black text-white rounded-lg py-3 font-semibold text-sm">Send Reset Link</button>
       <p id="forgotStatus" class="auth-status text-xs text-center text-gray-500" role="status" aria-live="polite"></p>
     </form>
